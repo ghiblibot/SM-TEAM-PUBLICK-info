@@ -1,18 +1,12 @@
 
 import os
 import html
-import base64
-from io import BytesIO
 from flask import Flask, request, render_template_string
 from telethon.sync import TelegramClient
 from telethon.sessions import StringSession
 from telethon.tl.functions.users import GetFullUserRequest
 
 app = Flask(__name__)
-
-API_ID = int(os.environ.get("API_ID", "0"))
-API_HASH = os.environ.get("API_HASH", "")
-SESSION_STRING = os.environ.get("SESSION_STRING", "")
 
 PAGE = """
 <!DOCTYPE html>
@@ -21,88 +15,61 @@ PAGE = """
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SM TEAM BD</title>
 <style>
-body {
- background:#080d1c;color:white;font-family:Arial;
- padding:25px 12px;text-align:center;
-}
-.box {
- background:#151f35;padding:25px;border-radius:18px;
- max-width:450px;margin:25px auto;
-}
-input,button {
- width:100%;padding:15px;margin-top:15px;
- border:0;border-radius:10px;box-sizing:border-box;
-}
-button {background:#08c6db;font-weight:bold;}
-.photo {width:130px;height:130px;border-radius:50%;
- object-fit:cover;margin:15px;}
-.info {background:#202d48;padding:12px;
- border-radius:9px;margin-top:10px;overflow-wrap:anywhere;}
+body{background:#080d1c;color:white;font-family:Arial;text-align:center;padding:25px 12px}
+.box{background:#151f35;padding:25px;border-radius:18px;max-width:430px;margin:25px auto}
+input,button{width:100%;padding:15px;margin-top:15px;border:0;border-radius:10px;box-sizing:border-box}
+button{background:#08c6db;font-weight:bold}
+.info{background:#202d48;padding:12px;margin-top:10px;border-radius:9px;overflow-wrap:anywhere}
+img{width:120px;height:120px;border-radius:50%;object-fit:cover}
 </style>
 </head>
-<body>
-<div class="box">
+<body><div class="box">
 <h2>SM TEAM BD</h2>
 <h3>TELEGRAM PUBLIC INFO FINDER</h3>
 <form action="/search">
-<input name="user" placeholder="Enter Telegram Username or ID" required>
+<input name="user" placeholder="Telegram Username or ID" required>
 <button>FIND USER</button>
 </form>
-<p>{{ message }}</p>
+<p>{{message}}</p>
 {% if result %}
-{% if result.photo %}
-<img class="photo" src="data:image/jpeg;base64,{{ result.photo }}">
+{% if result.photo %}<img src="data:image/jpeg;base64,{{result.photo}}">{% endif %}
+{% for key,value in result.items() %}
+{% if key != 'photo' %}<div class="info"><b>{{key}}:</b> {{value}}</div>{% endif %}
+{% endfor %}
 {% endif %}
-<div class="info">User ID: {{ result.id }}</div>
-<div class="info">Username: {{ result.username }}</div>
-<div class="info">First Name: {{ result.first_name }}</div>
-<div class="info">Last Name: {{ result.last_name }}</div>
-<div class="info">Bio: {{ result.bio }}</div>
-{% endif %}
-</div>
-</body>
-</html>
+</div></body></html>
 """
 
 @app.route("/")
 def home():
-    return render_template_string(PAGE, message="Welcome! Search a Telegram username or accessible ID.", result=None)
+    return render_template_string(PAGE, message="Welcome! Search a Telegram username.", result=None)
 
 @app.route("/search")
 def search():
     query = request.args.get("user", "").strip().lstrip("@")
 
-    if not query:
-        return render_template_string(PAGE, message="Please enter a username or ID.", result=None)
+    api_id = os.getenv("API_ID", "")
+    api_hash = os.getenv("API_HASH", "")
+    session = os.getenv("SESSION_STRING", "")
 
-    if not API_ID or not API_HASH or not SESSION_STRING:
-        return render_template_string(PAGE, message="Server configuration is incomplete.", result=None)
+    if not query:
+        message = "Please enter a username or ID."
+        return render_template_string(PAGE, message=message, result=None)
+
+    if not api_id or not api_hash or not session:
+        return render_template_string(PAGE, message="Server configuration incomplete.", result=None)
 
     try:
-        with TelegramClient(
-            StringSession(SESSION_STRING),
-            API_ID,
-            API_HASH
-        ) as client:
-
-            entity = None
-
+        with TelegramClient(StringSession(session), int(api_id), api_hash) as client:
             if query.isdigit():
-                target_id = int(query)
-
-                # Numeric IDs are searchable only if this account
-                # already has access to the corresponding user.
+                target = int(query)
+                entity = None
                 for dialog in client.get_dialogs(limit=1000):
-                    if dialog.id == target_id:
+                    if dialog.id == target:
                         entity = dialog.entity
                         break
-
                 if entity is None:
-                    return render_template_string(
-                        PAGE,
-                        message="This ID is not accessible. Try a public username.",
-                        result=None
-                    )
+                    raise ValueError("ID not accessible")
             else:
                 entity = client.get_entity(query)
 
@@ -110,36 +77,22 @@ def search():
                 raise ValueError("User not found")
 
             full = client(GetFullUserRequest(entity))
-            bio = getattr(full.full_user, "about", "") or "Not available"
+            photo_bytes = client.download_profile_photo(entity, file=bytes)
 
-            photo_data = client.download_profile_photo(entity, file=bytes)
-            photo = base64.b64encode(photo_data).decode() if photo_data else None
-
+            import base64
             result = {
-                "id": entity.id,
-                "username": getattr(entity, "username", None) or "Not available",
-                "first_name": getattr(entity, "first_name", None) or "Not available",
-                "last_name": getattr(entity, "last_name", None) or "Not available",
-                "bio": bio,
-                "photo": photo
+                "User ID": entity.id,
+                "Username": getattr(entity, "username", None) or "Not available",
+                "First Name": getattr(entity, "first_name", None) or "Not available",
+                "Last Name": getattr(entity, "last_name", None) or "Not available",
+                "Bio": getattr(full.full_user, "about", "") or "Not available",
+                "photo": base64.b64encode(photo_bytes).decode() if photo_bytes else None
             }
 
-            return render_template_string(
-                PAGE,
-                message="Profile found!",
-                result=result
-            )
+        return render_template_string(PAGE, message="Profile found!", result=result)
 
     except Exception:
-        return render_template_string(
-            PAGE,
-            message="Could not find this profile. Check the username or access.",
-            result=None
-        )
+        return render_template_string(PAGE, message="User not found or not accessible.", result=None)
 
 if __name__ == "__main__":
-    app.run(
-        host="0.0.0.0",
-        port=int(os.environ.get("PORT", 10000))
-                    )
-    
+    app.run(host="0.0.0.0", port=int(os.getenv("PORT", 10000)))
